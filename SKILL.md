@@ -1,22 +1,23 @@
 ---
-name: music-creator
-description: Suno 歌曲创作完整工作流：生成歌曲 → 下载 WAV → 发布到抖音音乐开放平台。支持自定义歌词、风格，可选纯音乐，自动触发 WAV 无损生成，并支持一键发布到汽水音乐。
+name: music-creator-suno
+description: Suno 歌曲创作工作流（CloakBrowser 通道）：生成歌曲 → 下载 WAV。发布到抖音请用独立的 douyin-music-publish 技能。注意：Suno 当前有 CAPTCHA 反爬限制，自动化生成可能失败，稳定通道请用 music-creator-lyria3。
 allowed-tools: Bash(opencli:*), Bash(ocli:*), Read, Edit, Write
 ---
 
-# Suno 歌曲创作完整工作流
+# Suno 歌曲创作工作流（Suno 通道）
 
-本 skill 覆盖从歌曲生成到发布的完整链路：
+> ⚠️ **2026-08 状态：Suno 启用 CAPTCHA 反爬，CloakBrowser 通道可能无法自动生成**（/create 页面被降级渲染 + API 要求 CAPTCHA token）。**稳定生成请改用 `music-creator-lyria3` 技能**（Google Lyria 3，纯 API 无 CAPTCHA）。本技能保留用于：登录态正常时的生成、WAV 下载。
+
+本 skill 覆盖从歌曲生成到下载的链路（发布已拆分到 `douyin-music-publish` 技能）：
 
 ```
 创作歌曲 (suno generate)
     ↓
 下载 WAV 无损音频 (suno download --formats wav)
-    ↓
-发布到抖音音乐 (publish-douyin.cjs)
 ```
+（发布步骤见 `douyin-music-publish` 技能）
 
-**目标**：零配置、全自动化，一次命令完成从创意到发布的全过程。
+**目标**：零配置、全自动化生成歌曲并下载到本地。
 
 ---
 
@@ -24,7 +25,7 @@ allowed-tools: Bash(opencli:*), Bash(ocli:*), Read, Edit, Write
 
 1. **反检测浏览器**：用 `ocli`（= opencli + 按需 CloakBrowser）执行所有命令，首次调用会自动后台拉起 CloakBrowser（Chrome 146、`webdriver=false`）。CloakBrowser 的持久化 profile 需已登录：
    - Suno (suno.com) — 需要 Premier 订阅才能生成 WAV
-   - 抖音音乐开放平台 (music.douyin.com) — 需要创作者账号
+   - （发布到抖音需另外登录 music.douyin.com，见 douyin-music-publish 技能）
 
    > 由于 Chrome 加密登录 cookie（v11），登录态**不能**从日常 Chrome profile 复制继承。请在 CloakBrowser 中手动登录一次；登录状态会持久化到 `~/.openclaw/chrome-profile/`，重启后仍保持。若提示未登录，检查 CloakBrowser 是否加载了正确的 profile。
    > 可选自检：`bash ~/.openclaw/workspace/scripts/verify-browser-stack.sh`
@@ -39,7 +40,7 @@ allowed-tools: Bash(opencli:*), Bash(ocli:*), Read, Edit, Write
 4. **浏览器操作必须走 CloakBrowser + opencli 工具链**，禁止直接使用桌面 Chrome 或 Playwright。
    详见 `skills/aily-browser/SKILL.md`。
 
-5. **发布脚本依赖 `playwright-core`**：`scripts/publish-douyin.cjs` 用它经 CDP 驱动抖音表单。需 `npm i -g playwright-core`，或确保 aily-browser skill 的 node_modules 存在（fallback）。`./install.sh` 会检测。
+5. **发布相关**（playwright-core 依赖、封面要求等）已随发布功能迁移到 `skills/douyin-music-publish/SKILL.md`。
 
 ---
 
@@ -149,34 +150,16 @@ MP3:  https://cdn1.suno.ai/<clip-id>.mp3（始终可用）
 
 ### Step 3: 发布到抖音音乐开放平台
 
-⚠️ `ocli douyin-music publish` adapter 有 bug:封面上传后不点裁剪确认弹窗、Suno 多选下拉不关闭 → 超时 teardown,表单和已传音频全丢(1.8.3/1.8.4 均未修)。**改用仓库自带发布脚本** `scripts/publish-douyin.cjs`:经 CDP 直连 CloakBrowser 驱动 Semi Design 表单,补齐了 adapter 漏的两步,且脚本退出后表单不丢(不像 adapter 会 teardown)。
-
-```bash
-# 前置:WAV(时长 ≥60s)、封面(≥1440×1440)、歌词文本
-node ~/.openclaw/workspace/skills/music-creator/scripts/publish-douyin.cjs \
-  --audio <wav> \
-  --cover <jpeg> \
-  --title '<标题>' \
-  --lyrics '<歌词文本>' \
-  --ai-tools Suno \
-  --music-type 原创
-# 不加 --submit = 只填表单+上传+点确认(便于检查);加 --submit 才真发布
-```
-
-脚本逐步完成:AI 声明(是)→ 选 Suno(真实 click + 关闭下拉)→ 音乐类型(原创)→ 标题/歌词 → 音频上传 → **封面上传 + 点裁剪确认弹窗** → (可选)提交。已实测全字段写入正确(标题/歌词/音频/封面/Suno 全 ✅)。
-
-#### 封面要求(重要)
-
-抖音硬性要求 **≥1440×1440**。Suno 原生封面是 1024×1024,发布前必须放大:
-```bash
-python3 -c "from PIL import Image; im=Image.open('cover.jpeg'); im.resize((1500,1500),Image.LANCZOS).save('cover_1500.jpeg','JPEG',quality=90)"
-```
-
-#### 真发布
-
-确认表单无误后,加 `--submit` 重跑,脚本点提交按钮完成发布。建议第一次先不加 `--submit` 跑一遍核对,再用真歌 + `--submit` 正式发。
-
-> artist(表演者/词曲作者)会自动取抖音音乐人账户的艺名(「点点」),`--artist` 参数当前不覆盖。
+> 📦 **发布功能已拆分到独立技能 `douyin-music-publish`**（`skills/douyin-music-publish/SKILL.md`）。
+> 本技能只负责生成和下载，发布请按 douyin-music-publish 的流程操作：
+>
+> ```bash
+> node ~/.openclaw/workspace/skills/douyin-music-publish/scripts/publish-douyin.cjs \
+>   --audio <wav> --cover <jpeg> --title '<标题>' \
+>   --lyrics '<歌词>' --ai-tools Suno --music-type 原创 [--submit]
+> ```
+>
+> 要点：封面需 ≥1440×1440；先不加 `--submit` 核对表单，确认后再正式发布。
 
 ---
 
@@ -197,8 +180,8 @@ OPENCLI_BROWSER_COMMAND_TIMEOUT=600 ocli suno generate \
 ocli suno download 45fdb007-bcd4-485f-9a7c-4b38f8d96324 --formats wav --confirm-paid \
   --op ~/Music/
 
-# Step 3: 发布到抖音音乐(adapter 有 bug,改用 publish-douyin.cjs 脚本)
-node ~/.openclaw/workspace/skills/music-creator/scripts/publish-douyin.cjs \
+# Step 3: 发布到抖音音乐（详见 douyin-music-publish 技能）
+node ~/.openclaw/workspace/skills/douyin-music-publish/scripts/publish-douyin.cjs \
   --audio ~/Music/两棵树_45fdb007-bcd4-485f-9a7c-4b38f8d96324.wav \
   --cover ~/Music/两棵树_45fdb007-bcd4-485f-9a7c-4b38f8d96324_cover.jpeg \
   --title '两棵树' \
@@ -217,10 +200,10 @@ ocli suno download <clip-id-2> --formats wav --confirm-paid --op ~/Music/
 ### 示例 3：批量发布多首歌曲
 
 ```bash
-# 批量发布(adapter 坏,逐个调 publish-douyin.cjs 脚本)
+# 批量发布(逐个调 publish-douyin.cjs 脚本,详见 douyin-music-publish 技能)
 for clip_id in "id1" "id2" "id3"; do
   echo "Publishing $clip_id..."
-  node ~/.openclaw/workspace/skills/music-creator/scripts/publish-douyin.cjs \
+  node ~/.openclaw/workspace/skills/douyin-music-publish/scripts/publish-douyin.cjs \
     --audio ~/Music/${clip_id}.wav \
     --cover ~/Music/${clip_id}_cover.jpeg \
     --title "Song $clip_id" \
@@ -330,7 +313,7 @@ ocli suno download <clip-id> --formats m4a --op ~/Music/
 
 ## 关键约定
 
-- **浏览器命令一律用 `ocli`**：自动经 CloakBrowser（反检测）驱动；不要用裸 `opencli` 跑 suno/douyin-music（会落到日常 Chrome，无反检测）
+- **浏览器命令一律用 `ocli`**：自动经 CloakBrowser（反检测）驱动；不要用裸 `opencli` 跑 suno（会落到日常 Chrome，无反检测）
 - **Suno 需要 Premier 订阅**：免费版无法生成 WAV
 - **抖音音乐需要创作者账号**：普通用户无法发布
 - **每次生成消耗 10 credits**：产出 2 个版本
@@ -363,8 +346,8 @@ ocli suno download <clip-id> --formats wav --confirm-paid --op ~/Music/
 # 下载 MP3/M4A
 ocli suno download <clip-id> --formats mp3,m4a,wav --confirm-paid --op ~/Music/
 
-# 发布到抖音音乐(adapter 有 bug,用脚本;先不加 --submit 预览,确认后加 --submit)
-node skills/music-creator/scripts/publish-douyin.cjs --audio <wav> --cover <jpeg> --title '<标题>' --lyrics '<歌词>'
+# 发布到抖音音乐(见 douyin-music-publish 技能)
+node skills/douyin-music-publish/scripts/publish-douyin.cjs --audio <wav> --cover <jpeg> --title '<标题>' --lyrics '<歌词>'
 
 # 列出所有歌曲
 ocli suno list --limit 20

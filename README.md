@@ -5,7 +5,7 @@
 基于 [OpenCLI](https://github.com/jackwener/opencli) + [CloakBrowser](https://github.com/jackwener/opencli)（反检测浏览器）驱动，全程命令行自动化，零 GUI 操作。
 
 ```
-ocli suno generate  →  ocli suno download --formats wav --confirm-paid  →  node scripts/publish-douyin.cjs
+ocli suno generate  →  ocli suno download --formats wav --confirm-paid  →  node ../douyin-music-publish/scripts/publish-douyin.cjs
    (创作歌曲)              (下载 WAV 无损音频)                                    (发布到抖音音乐)
 ```
 
@@ -24,7 +24,7 @@ ocli suno generate  →  ocli suno download --formats wav --confirm-paid  →  n
 | [@jackwener/opencli](https://github.com/jackwener/opencli) ≥ 1.7 | ✅ | `npm install -g @jackwener/opencli` |
 | `ocli` wrapper | ✅ | opencli + CloakBrowser 反检测桥接；本 skill 所有命令用它 |
 | CloakBrowser | ✅ | 反检测浏览器（CDP 9222），首次 `ocli` 调用自动拉起 |
-| [playwright-core](https://www.npmjs.com/package/playwright-core) | ✅（发布） | `scripts/publish-douyin.cjs` 驱动抖音表单；`npm i -g playwright-core`，或由 aily-browser skill 的 node_modules 兜底 |
+| [playwright-core](https://www.npmjs.com/package/playwright-core) | ✅（发布） | `../douyin-music-publish/scripts/publish-douyin.cjs` 驱动抖音表单；`npm i -g playwright-core`，或由 aily-browser skill 的 node_modules 兜底 |
 | [jq](https://stedolan.github.io/jq/) | 🟡 | 可选 |
 
 > **为什么不能用桌面 Chrome？** Chrome 的登录 cookie 用 v11 加密绑定 profile，无法跨 profile 复制。本工作流的登录态必须维护在 CloakBrowser 的持久化 profile（`~/.openclaw/chrome-profile/`）里，重启不丢。
@@ -158,11 +158,11 @@ MP3:  https://cdn1.suno.ai/<clip-id>.mp3
 
 ### Step 3：发布到抖音音乐
 
-⚠️ `ocli douyin-music publish` adapter 有已知 bug（封面上传后不点裁剪确认弹窗、Suno 多选下拉不关闭 → 超时 teardown，表单和已传音频全丢）。**改用仓库自带发布脚本** `scripts/publish-douyin.cjs`：经 CDP 直连 CloakBrowser 驱动 Semi Design 表单，补齐了 adapter 漏的两步，且脚本退出后表单不丢。
+⚠️ `ocli douyin-music publish` adapter 有已知 bug（封面上传后不点裁剪确认弹窗、Suno 多选下拉不关闭 → 超时 teardown，表单和已传音频全丢）。**改用仓库自带发布脚本** `../douyin-music-publish/scripts/publish-douyin.cjs`：经 CDP 直连 CloakBrowser 驱动 Semi Design 表单，补齐了 adapter 漏的两步，且脚本退出后表单不丢。
 
 ```bash
 # 在仓库根目录运行（用相对路径）
-node scripts/publish-douyin.cjs \
+node ../douyin-music-publish/scripts/publish-douyin.cjs \
   --audio ~/Music/两棵树_<clip-id>.wav \
   --cover ~/Music/两棵树_<clip-id>_cover.jpeg \
   --title '两棵树' \
@@ -214,7 +214,7 @@ ocli suno download 45fdb007-bcd4-485f-9a7c-4b38f8d96324 \
   --formats wav,cover,metadata --confirm-paid --op ~/Music/
 
 # Step 3: 发布到抖音音乐（先预览，确认后加 --submit）
-node scripts/publish-douyin.cjs \
+node ../douyin-music-publish/scripts/publish-douyin.cjs \
   --audio ~/Music/两棵树_45fdb007-bcd4-485f-9a7c-4b38f8d96324.wav \
   --cover ~/Music/两棵树_45fdb007-bcd4-485f-9a7c-4b38f8d96324_cover.jpeg \
   --title '两棵树' \
@@ -232,7 +232,7 @@ ocli suno generate --tags '<英文风格>' --lyrics '<歌词>' --title '<标题>
 ocli suno download <clip-id> --formats wav --confirm-paid --op ~/Music/
 
 # 发布到抖音音乐（先预览，确认后加 --submit）
-node scripts/publish-douyin.cjs --audio <wav> --cover <jpeg> --title '<标题>' --lyrics '<歌词>'
+node ../douyin-music-publish/scripts/publish-douyin.cjs --audio <wav> --cover <jpeg> --title '<标题>' --lyrics '<歌词>'
 
 # 列出歌曲
 ocli suno list --limit 20
@@ -273,7 +273,7 @@ OpenCLI 的 `douyin-music publish` adapter（`adapters/douyin-music/publish.js`�
 1. 封面上传后不点裁剪确认弹窗 → 超时
 2. Suno 多选下拉选了不关闭 → 弹窗挂住
 
-导致表单和已传音频在 teardown 时全丢。`scripts/publish-douyin.cjs` 用 playwright-core 经 CDP 直连 CloakBrowser，补齐了这两步，且退出后表单不丢。
+导致表单和已传音频在 teardown 时全丢。`../douyin-music-publish/scripts/publish-douyin.cjs` 用 playwright-core 经 CDP 直连 CloakBrowser，补齐了这两步，且退出后表单不丢。
 
 ### adapters/suno/ 里的文件为什么是 legacy？
 
