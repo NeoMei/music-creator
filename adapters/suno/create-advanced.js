@@ -219,14 +219,16 @@ cli({
       await page.wait(1);
     }
 
-    // 4. Fill lyrics and styles textareas via React-aware native value setter.
+    // 4. Fill lyrics and styles textareas via TRUSTED input.
+    //    Synthetic dispatchEvent(new Event('input')) fires isTrusted=false
+    //    events, which Suno's Turnstile behavioral checks flag as automation.
+    //    Instead: focus the textarea (no events), then insert text through
+    //    CDP Input.insertText (page.nativeType) so every event is trusted.
     //    In Advanced mode there are 2 visible textareas (in DOM order: lyrics
     //    first, styles second); the other two (Simple description, Sounds)
     //    are kept in the DOM but display:none on an ancestor.
     const lyricsValue = instrumental ? '' : lyrics;
-    const lyricsJson = JSON.stringify(lyricsValue);
-    const stylesJson = JSON.stringify(styles);
-    const setRaw = await page.evaluate(`
+    const focusRaw = await page.evaluate(`
       (() => {
         const all = Array.from(document.querySelectorAll('textarea'));
         const visible = all.filter(t => {
@@ -257,31 +259,90 @@ cli({
         if (!stylesTa) {
           return JSON.stringify({ ok: false, err: 'styles textarea not found among ' + visible.length + ' visible textareas; placeholders: ' + visible.map(t => t.placeholder || '').join(' | ') });
         }
-        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
-        setter.call(lyricsTa, ${lyricsJson});
-        lyricsTa.dispatchEvent(new Event('input', { bubbles: true }));
-        lyricsTa.dispatchEvent(new Event('change', { bubbles: true }));
-        setter.call(stylesTa, ${stylesJson});
-        stylesTa.dispatchEvent(new Event('input', { bubbles: true }));
-        stylesTa.dispatchEvent(new Event('change', { bubbles: true }));
-        return JSON.stringify({ ok: true, lyricsValue: lyricsTa.value, stylesValue: stylesTa.value });
+        lyricsTa.scrollIntoView({ block: 'center' });
+        lyricsTa.focus();
+        lyricsTa.select();
+        return JSON.stringify({ ok: true });
+      })()
+    `);
+    const focusRes = JSON.parse(focusRaw);
+    if (!focusRes.ok) throw new CliError('UI_ERROR', focusRes.err || 'failed to locate textareas');
+    if (lyricsValue) {
+      await page.nativeType(lyricsValue);
+    }
+    const stylesRaw = await page.evaluate(`
+      (() => {
+        const all = Array.from(document.querySelectorAll('textarea'));
+        const visible = all.filter(t => {
+          const cs = getComputedStyle(t);
+          if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+          let p = t.parentElement;
+          while (p && p !== document.body) {
+            const pcs = getComputedStyle(p);
+            if (pcs.display === 'none' || pcs.visibility === 'hidden') return false;
+            p = p.parentElement;
+          }
+          return true;
+        });
+        const lyricsTa = visible.find(t => {
+          const ph = (t.placeholder || '').toLowerCase();
+          return ph.includes('lyrics') || ph.includes('instrumental');
+        });
+        const aiLyricsTa = visible.find(t => {
+          const ph = (t.placeholder || '').toLowerCase();
+          return ph.includes('describe the lyrics') || ph.includes('write new lyrics') || ph.includes('theme or topic');
+        });
+        const stylesTa = visible.find(t => t !== lyricsTa && t !== aiLyricsTa);
+        stylesTa.scrollIntoView({ block: 'center' });
+        stylesTa.focus();
+        stylesTa.select();
+        return JSON.stringify({ ok: true });
+      })()
+    `);
+    const stylesRes = JSON.parse(stylesRaw);
+    if (!stylesRes.ok) throw new CliError('UI_ERROR', stylesRes.err || 'failed to locate styles textarea');
+    await page.nativeType(styles);
+    const setRaw = await page.evaluate(`
+      (() => {
+        const all = Array.from(document.querySelectorAll('textarea'));
+        const visible = all.filter(t => {
+          const cs = getComputedStyle(t);
+          if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+          let p = t.parentElement;
+          while (p && p !== document.body) {
+            const pcs = getComputedStyle(p);
+            if (pcs.display === 'none' || pcs.visibility === 'hidden') return false;
+            p = p.parentElement;
+          }
+          return true;
+        });
+        const lyricsTa = visible.find(t => {
+          const ph = (t.placeholder || '').toLowerCase();
+          return ph.includes('lyrics') || ph.includes('instrumental');
+        });
+        const aiLyricsTa = visible.find(t => {
+          const ph = (t.placeholder || '').toLowerCase();
+          return ph.includes('describe the lyrics') || ph.includes('write new lyrics') || ph.includes('theme or topic');
+        });
+        const stylesTa = visible.find(t => t !== lyricsTa && t !== aiLyricsTa);
+        return JSON.stringify({ ok: true, lyricsValue: lyricsTa ? lyricsTa.value : null, stylesValue: stylesTa ? stylesTa.value : null });
       })()
     `);
     const setRes = JSON.parse(setRaw);
     if (!setRes.ok) throw new CliError('UI_ERROR', setRes.err || 'failed to set textareas');
     if (setRes.lyricsValue !== lyricsValue) {
-      throw new CliError('UI_ERROR', 'lyrics did not stick in textarea (React state mismatch)');
+      throw new CliError('UI_ERROR', `lyrics did not stick in textarea (React state mismatch): got ${JSON.stringify(setRes.lyricsValue)}`);
     }
     if (setRes.stylesValue !== styles) {
-      throw new CliError('UI_ERROR', 'styles did not stick in textarea (React state mismatch)');
+      throw new CliError('UI_ERROR', `styles did not stick in textarea (React state mismatch): got ${JSON.stringify(setRes.stylesValue)}`);
     }
 
     // 5. Set title (optional). The same Song Title input may be rendered
     //    twice in the DOM (form header + a duplicated panel deeper down);
-    //    take the visible top-most occurrence.
+    //    take the visible top-most occurrence. Focus (no events) then type
+    //    via CDP Input.insertText so events are trusted (isTrusted=true).
     if (title) {
-      const titleJson = JSON.stringify(title);
-      const titleRaw = await page.evaluate(`
+      const titleFocusRaw = await page.evaluate(`
         (() => {
           const inputs = Array.from(document.querySelectorAll('input'))
             .filter(i => i.type === 'text' && (i.placeholder || '').toLowerCase().includes('song title'))
@@ -303,16 +364,37 @@ cli({
           inputs.sort((a, b) => a.getBoundingClientRect().y - b.getBoundingClientRect().y);
           const input = inputs[0];
           input.scrollIntoView({ block: 'center' });
-          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-          setter.call(input, ${titleJson});
-          input.dispatchEvent(new Event('input', { bubbles: true }));
-          input.dispatchEvent(new Event('change', { bubbles: true }));
-          return JSON.stringify({ ok: true, value: input.value });
+          input.focus();
+          input.select();
+          return JSON.stringify({ ok: true });
+        })()
+      `);
+      const titleFocusRes = JSON.parse(titleFocusRaw);
+      if (!titleFocusRes.ok) throw new CliError('UI_ERROR', titleFocusRes.err || 'failed to locate Song Title input');
+      await page.nativeType(title);
+      const titleRaw = await page.evaluate(`
+        (() => {
+          const inputs = Array.from(document.querySelectorAll('input'))
+            .filter(i => i.type === 'text' && (i.placeholder || '').toLowerCase().includes('song title'))
+            .filter(i => {
+              const r = i.getBoundingClientRect();
+              if (r.width < 30 || r.height < 10) return false;
+              let p = i.parentElement;
+              while (p && p !== document.body) {
+                const cs = getComputedStyle(p);
+                if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+                p = p.parentElement;
+              }
+              return true;
+            });
+          inputs.sort((a, b) => a.getBoundingClientRect().y - b.getBoundingClientRect().y);
+          const input = inputs[0];
+          return JSON.stringify({ ok: true, value: input ? input.value : null });
         })()
       `);
       const titleRes = JSON.parse(titleRaw);
       if (!titleRes.ok) throw new CliError('UI_ERROR', titleRes.err || 'failed to set title');
-      if (titleRes.value !== title) throw new CliError('UI_ERROR', 'title did not stick');
+      if (titleRes.value !== title) throw new CliError('UI_ERROR', `title did not stick: got ${JSON.stringify(titleRes.value)}`);
     }
 
     // 5.5. Set More Options fields.
@@ -480,80 +562,77 @@ function hasCjk(text) {
 
 /**
  * Closed-loop slider control. Suno's sliders are <div role="slider"> Radix
- * primitives. Per-key synthetic dispatch via page.pressKey() is racy: the
- * page can re-render between the focus call and the next pressKey, and
- * document.activeElement drifts back to the body, sending arrow keys into
- * the void. Verified empirically — running this as separate evaluate() calls
- * left aria-valuenow at its starting value despite ~50 keypresses.
- *
- * Fix: do the full focus + key-dispatch + read-back loop inside a single
- * page.evaluate, so focus cannot be stolen between keys. Each iteration
- * focuses the slider, dispatches keydown+keyup directly on the element
- * (bypassing document.activeElement), waits for React to flush, and reads
- * aria-valuenow to confirm the move. If a key fails to register we retry up
- * to 3 times before giving up on that step.
+ * primitives. Keys are sent through CDP Input.dispatchKeyEvent via
+ * page.pressKey(), so every keydown/keyup is trusted (isTrusted=true) —
+ * synthetic dispatchEvent(KeyboardEvent) is detectable by Suno's behavioral
+ * checks. Because React re-renders can steal focus between keys, each
+ * iteration re-focuses the slider inside evaluate() (no events fired), then
+ * sends ONE native key press and reads aria-valuenow back. If a key fails
+ * to register we retry up to 3 times before giving up on that step.
  */
 async function setSlider(page, ariaLabel, targetValue) {
-  const js = `
-    (async () => {
-      const s = Array.from(document.querySelectorAll('[role="slider"]')).find(
-        el => el.getAttribute('aria-label') === ${JSON.stringify(ariaLabel)}
-      );
-      if (!s) return JSON.stringify({ ok: false, err: 'slider not found: ${ariaLabel}' });
-      const min = parseInt(s.getAttribute('aria-valuemin') || '0', 10);
-      const max = parseInt(s.getAttribute('aria-valuemax') || '100', 10);
-      const target = ${Number(targetValue)};
-      if (target < min || target > max) {
-        return JSON.stringify({ ok: false, err: 'target ' + target + ' out of [' + min + ',' + max + ']' });
-      }
-      s.scrollIntoView({ block: 'center' });
-      const sleep = ms => new Promise(r => setTimeout(r, ms));
-      const fireKey = (key) => {
-        s.focus();
-        s.dispatchEvent(new KeyboardEvent('keydown', { key, code: key, bubbles: true, cancelable: true }));
-        s.dispatchEvent(new KeyboardEvent('keyup', { key, code: key, bubbles: true, cancelable: true }));
-      };
-      let cur = parseInt(s.getAttribute('aria-valuenow') || '0', 10);
-      const startCur = cur;
-      const startTarget = target;
-      let totalKeys = 0;
-      const maxKeys = 250;
-      while (cur !== target && totalKeys < maxKeys) {
-        const key = cur < target ? 'ArrowRight' : 'ArrowLeft';
-        let prev = cur;
-        let stuckRetries = 0;
-        while (true) {
-          fireKey(key);
-          totalKeys++;
-          await sleep(25);
-          const fresh = parseInt(s.getAttribute('aria-valuenow') || '0', 10);
-          if (fresh !== prev || stuckRetries >= 3) {
-            cur = fresh;
-            break;
-          }
-          stuckRetries++;
-          await sleep(75);
-          if (totalKeys >= maxKeys) break;
+  const labelJson = JSON.stringify(ariaLabel);
+  const target = Number(targetValue);
+  const maxKeys = 250;
+  let totalKeys = 0;
+  let cur = null;
+  while (totalKeys < maxKeys) {
+    const raw = await page.evaluate(`
+      (() => {
+        const s = Array.from(document.querySelectorAll('[role="slider"]')).find(
+          el => el.getAttribute('aria-label') === ${labelJson}
+        );
+        if (!s) return JSON.stringify({ ok: false, err: 'slider not found: ${ariaLabel}' });
+        const min = parseInt(s.getAttribute('aria-valuemin') || '0', 10);
+        const max = parseInt(s.getAttribute('aria-valuemax') || '100', 10);
+        if (${target} < min || ${target} > max) {
+          return JSON.stringify({ ok: false, err: 'target ' + ${target} + ' out of [' + min + ',' + max + ']' });
         }
+        s.scrollIntoView({ block: 'center' });
+        s.focus();
+        const now = parseInt(s.getAttribute('aria-valuenow') || '0', 10);
+        return JSON.stringify({ ok: true, cur: now });
+      })()
+    `);
+    const res = JSON.parse(raw);
+    if (!res.ok) throw new CliError('UI_ERROR', res.err || `slider ${ariaLabel} failed`);
+    cur = res.cur;
+    if (cur === target) break;
+    const key = cur < target ? 'ArrowRight' : 'ArrowLeft';
+    let moved = false;
+    for (let retry = 0; retry < 3; retry++) {
+      await page.pressKey(key);
+      totalKeys++;
+      await page.wait(0.05);
+      const afterRaw = await page.evaluate(`
+        (() => {
+          const s = Array.from(document.querySelectorAll('[role="slider"]')).find(
+            el => el.getAttribute('aria-label') === ${labelJson}
+          );
+          if (!s) return JSON.stringify({ ok: false, err: 'slider not found: ${ariaLabel}' });
+          return JSON.stringify({ ok: true, cur: parseInt(s.getAttribute('aria-valuenow') || '0', 10) });
+        })()
+      `);
+      const after = JSON.parse(afterRaw);
+      if (after.ok && after.cur !== cur) {
+        cur = after.cur;
+        moved = true;
+        break;
       }
-      return JSON.stringify({ ok: true, value: cur, totalKeys, startCur, target: startTarget });
-    })()
-  `;
-  const raw = await page.evaluate(js);
-  const res = JSON.parse(raw);
-  if (!res.ok) throw new CliError('UI_ERROR', res.err || `slider ${ariaLabel} failed`);
-  if (Math.abs(res.value - targetValue) > 1) {
+    }
+    if (!moved) break;
+  }
+  if (cur === null || Math.abs(cur - target) > 1) {
     throw new CliError(
       'UI_ERROR',
-      `slider ${ariaLabel} ended at ${res.value}, wanted ${targetValue} (started ${res.startCur}, used ${res.totalKeys} keys)`
+      `slider ${ariaLabel} ended at ${cur}, wanted ${target} (used ${totalKeys} keys)`
     );
   }
 }
 
 async function setInputByPlaceholder(page, placeholderSubstr, value) {
-  const valJson = JSON.stringify(value);
   const phJson = JSON.stringify(placeholderSubstr.toLowerCase());
-  const raw = await page.evaluate(`
+  const focusRaw = await page.evaluate(`
     (() => {
       const inputs = Array.from(document.querySelectorAll('input'))
         .filter(i => (i.placeholder || '').toLowerCase().includes(${phJson}))
@@ -574,16 +653,37 @@ async function setInputByPlaceholder(page, placeholderSubstr, value) {
       inputs.sort((a, b) => a.getBoundingClientRect().y - b.getBoundingClientRect().y);
       const input = inputs[0];
       input.scrollIntoView({ block: 'center' });
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-      setter.call(input, ${valJson});
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      input.dispatchEvent(new Event('change', { bubbles: true }));
-      return JSON.stringify({ ok: true, value: input.value });
+      input.focus();
+      input.select();
+      return JSON.stringify({ ok: true });
+    })()
+  `);
+  const focusRes = JSON.parse(focusRaw);
+  if (!focusRes.ok) throw new CliError('UI_ERROR', focusRes.err);
+  await page.nativeType(value);
+  const raw = await page.evaluate(`
+    (() => {
+      const inputs = Array.from(document.querySelectorAll('input'))
+        .filter(i => (i.placeholder || '').toLowerCase().includes(${phJson}))
+        .filter(i => {
+          const r = i.getBoundingClientRect();
+          if (r.width < 30 || r.height < 10) return false;
+          let p = i.parentElement;
+          while (p && p !== document.body) {
+            const cs = getComputedStyle(p);
+            if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+            p = p.parentElement;
+          }
+          return true;
+        });
+      inputs.sort((a, b) => a.getBoundingClientRect().y - b.getBoundingClientRect().y);
+      const input = inputs[0];
+      return JSON.stringify({ ok: true, value: input ? input.value : null });
     })()
   `);
   const res = JSON.parse(raw);
   if (!res.ok) throw new CliError('UI_ERROR', res.err || `failed to set input (${placeholderSubstr})`);
-  if (res.value !== value) throw new CliError('UI_ERROR', `${placeholderSubstr} did not stick`);
+  if (res.value !== value) throw new CliError('UI_ERROR', `${placeholderSubstr} did not stick: got ${JSON.stringify(res.value)}`);
 }
 
 async function toggleButton(page, text) {

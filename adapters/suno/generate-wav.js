@@ -243,8 +243,12 @@ cli({
       console.log('[generate-wav] Library not available, skipping UI navigation...');
     } else {
     
-    // Click using proper mouse events for React compatibility
-    const clickResult = await page.evaluate(`
+    // Click using TRUSTED mouse events (CDP Input.dispatchMouseEvent).
+    // Synthetic dispatchEvent(new MouseEvent('contextmenu')) fires with
+    // isTrusted=false and is detectable by Suno's behavioral checks; a real
+    // right-button press/release through CDP makes the browser fire a
+    // trusted contextmenu event itself.
+    const moreCoordsResult = await page.evaluate(`
       (() => {
         const clipId = '${clipId}';
         
@@ -284,32 +288,34 @@ cli({
           return JSON.stringify({ ok: false, err: 'More options button not found' });
         }
         
-        // Right-click to open context menu (React requires contextmenu event)
+        closestBtn.scrollIntoView({ block: 'center' });
         const rect = closestBtn.getBoundingClientRect();
-        const x = rect.left + rect.width / 2;
-        const y = rect.top + rect.height / 2;
+        const x = Math.round(rect.left + rect.width / 2);
+        const y = Math.round(rect.top + rect.height / 2);
         
-        closestBtn.dispatchEvent(new MouseEvent('contextmenu', {
-          bubbles: true,
-          cancelable: true,
-          view: window,
-          clientX: x,
-          clientY: y,
-          button: 2
-        }));
-        
-        return JSON.stringify({ ok: true });
+        return JSON.stringify({ ok: true, x, y });
       })()
     `);
-    const clickRes = JSON.parse(clickResult);
+    const clickRes = JSON.parse(moreCoordsResult);
     if (!clickRes.ok) {
       throw new CliError('UI_ERROR', clickRes.err);
     }
-    console.log('[generate-wav] Clicked More options button');
+    await page.cdp('Input.dispatchMouseEvent', {
+      type: 'mouseMoved', x: clickRes.x, y: clickRes.y,
+    });
+    await page.cdp('Input.dispatchMouseEvent', {
+      type: 'mousePressed', x: clickRes.x, y: clickRes.y, button: 'right', clickCount: 1,
+    });
+    await page.cdp('Input.dispatchMouseEvent', {
+      type: 'mouseReleased', x: clickRes.x, y: clickRes.y, button: 'right', clickCount: 1,
+    });
+    console.log('[generate-wav] Right-clicked More options button');
     await page.wait(2);
     
     // ── 7. Hover over "Download" to reveal submenu ──
-    const hoverResult = await page.evaluate(`
+    // Real mouse move via CDP (trusted mouseenter/mouseover). Synthetic
+    // dispatchEvent of mouseenter/mouseover is isTrusted=false.
+    const hoverCoordsResult = await page.evaluate(`
       (() => {
         // Find the Download button by text content
         const buttons = Array.from(document.querySelectorAll('button'));
@@ -322,35 +328,28 @@ cli({
           return JSON.stringify({ ok: false, err: 'Download button not found' });
         }
         
-        // Trigger mouseenter to show submenu
-        const mouseenter = new MouseEvent('mouseenter', {
-          bubbles: true,
-          cancelable: true,
-          view: window
+        downloadBtn.scrollIntoView({ block: 'center' });
+        const rect = downloadBtn.getBoundingClientRect();
+        return JSON.stringify({
+          ok: true,
+          x: Math.round(rect.left + rect.width / 2),
+          y: Math.round(rect.top + rect.height / 2),
         });
-        downloadBtn.dispatchEvent(mouseenter);
-        
-        const mouseover = new MouseEvent('mouseover', {
-          bubbles: true,
-          cancelable: true,
-          view: window
-        });
-        downloadBtn.dispatchEvent(mouseover);
-        
-        return JSON.stringify({ ok: true });
       })()
     `);
-    const hover = JSON.parse(hoverResult);
+    const hover = JSON.parse(hoverCoordsResult);
     if (!hover.ok) {
       console.warn('[generate-wav] Hover failed:', hover);
       throw new CliError('UI_ERROR', hover.err);
     }
-    
+    await page.cdp('Input.dispatchMouseEvent', {
+      type: 'mouseMoved', x: hover.x, y: hover.y,
+    });
     console.log('[generate-wav] Hovered over Download');
     await page.wait(3);
     
-    // ── 8. Click "WAV Audio" in the submenu ──
-    const wavClickResult = await page.evaluate(`
+    // ── 8. Click "WAV Audio" in the submenu (trusted CDP mouse) ──
+    const wavCoordsResult = await page.evaluate(`
       (() => {
         // Find WAV Audio button by aria-label
         const wavBtn = document.querySelector('button[aria-label="WAV Audio"]');
@@ -359,36 +358,34 @@ cli({
           return JSON.stringify({ ok: false, err: 'WAV Audio button not found' });
         }
         
-        // Dispatch proper mouse events
+        wavBtn.scrollIntoView({ block: 'center' });
         const rect = wavBtn.getBoundingClientRect();
-        const x = rect.left + rect.width / 2;
-        const y = rect.top + rect.height / 2;
-        
-        ['mousedown', 'mouseup', 'click'].forEach(eventType => {
-          const event = new MouseEvent(eventType, {
-            bubbles: true,
-            cancelable: true,
-            view: window,
-            clientX: x,
-            clientY: y
-          });
-          wavBtn.dispatchEvent(event);
+        return JSON.stringify({
+          ok: true,
+          x: Math.round(rect.left + rect.width / 2),
+          y: Math.round(rect.top + rect.height / 2),
         });
-        
-        return JSON.stringify({ ok: true });
       })()
     `);
-    const wavClick = JSON.parse(wavClickResult);
+    const wavClick = JSON.parse(wavCoordsResult);
     if (!wavClick.ok) {
       console.warn('[generate-wav] WAV click failed:', wavClick);
       throw new CliError('UI_ERROR', wavClick.err);
     }
-    
+    await page.cdp('Input.dispatchMouseEvent', {
+      type: 'mouseMoved', x: wavClick.x, y: wavClick.y,
+    });
+    await page.cdp('Input.dispatchMouseEvent', {
+      type: 'mousePressed', x: wavClick.x, y: wavClick.y, button: 'left', clickCount: 1,
+    });
+    await page.cdp('Input.dispatchMouseEvent', {
+      type: 'mouseReleased', x: wavClick.x, y: wavClick.y, button: 'left', clickCount: 1,
+    });
     console.log('[generate-wav] Clicked WAV Audio');
     await page.wait(5);
     
-    // ── 9. Click "Download File" in the dialog ──
-    const dialogResult = await page.evaluate(`
+    // ── 9. Click "Download File" in the dialog (trusted CDP mouse) ──
+    const dialogCoordsResult = await page.evaluate(`
       (() => {
         // Find Download File button in dialog
         // The button may have the text inside a child span
@@ -402,31 +399,29 @@ cli({
           return JSON.stringify({ ok: false, err: 'Download File button not found' });
         }
         
-        // Dispatch proper mouse events
+        downloadFileBtn.scrollIntoView({ block: 'center' });
         const rect = downloadFileBtn.getBoundingClientRect();
-        const x = rect.left + rect.width / 2;
-        const y = rect.top + rect.height / 2;
-        
-        ['mousedown', 'mouseup', 'click'].forEach(eventType => {
-          const event = new MouseEvent(eventType, {
-            bubbles: true,
-            cancelable: true,
-            view: window,
-            clientX: x,
-            clientY: y
-          });
-          downloadFileBtn.dispatchEvent(event);
+        return JSON.stringify({
+          ok: true,
+          x: Math.round(rect.left + rect.width / 2),
+          y: Math.round(rect.top + rect.height / 2),
         });
-        
-        return JSON.stringify({ ok: true });
       })()
     `);
-    const dialog = JSON.parse(dialogResult);
+    const dialog = JSON.parse(dialogCoordsResult);
     if (!dialog.ok) {
       console.warn('[generate-wav] Dialog click failed:', dialog);
       throw new CliError('UI_ERROR', dialog.err);
     }
-    
+    await page.cdp('Input.dispatchMouseEvent', {
+      type: 'mouseMoved', x: dialog.x, y: dialog.y,
+    });
+    await page.cdp('Input.dispatchMouseEvent', {
+      type: 'mousePressed', x: dialog.x, y: dialog.y, button: 'left', clickCount: 1,
+    });
+    await page.cdp('Input.dispatchMouseEvent', {
+      type: 'mouseReleased', x: dialog.x, y: dialog.y, button: 'left', clickCount: 1,
+    });
     console.log('[generate-wav] Clicked Download File');
     }
     
