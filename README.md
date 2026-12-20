@@ -345,4 +345,4 @@ git pull origin main
 
 ## License
 
-MIT
+[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)
